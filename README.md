@@ -15,6 +15,10 @@ Android Studio, or whichever IDE you actually have installed.
 It's a small native macOS app. No network access, no accounts, no
 telemetry — see [PRIVACY.md](PRIVACY.md).
 
+On Windows? There's a native WinUI 3 port with the same scanning engine
+and the same feature set — see
+[DevDex for Windows](https://github.com/maisachinsharmahu/DevDex-Windows).
+
 ## What it does
 
 - **Scans folders you choose** for code projects — Flutter, Node,
