@@ -26,5 +26,7 @@
     <string>NSApplication</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>DevDex needs permission to control Terminal in order to open projects in command-line tools like Neovim, Helix, Claude Code, and Aider.</string>
 </dict>
 </plist>
