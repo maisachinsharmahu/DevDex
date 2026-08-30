@@ -16,6 +16,7 @@ struct ProjectBrowseView: View {
     @State private var searchText = ""
     @State private var sortOrder: SortOrder = .lastActivity
     @State private var isListMode = false
+    @FocusState private var isSearchFocused: Bool
 
     private let columns = [GridItem(.adaptive(minimum: 260, maximum: 340), spacing: 14)]
 
