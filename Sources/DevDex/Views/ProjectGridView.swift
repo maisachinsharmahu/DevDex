@@ -47,6 +47,62 @@ struct ProjectBrowseView: View {
         return records
     }
 
+    private struct DateGroup: Identifiable {
+        let id: String
+        let label: String
+        let records: [ProjectRecord]
+    }
+
+    private static let monthYearFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "LLLL yyyy"
+        return formatter
+    }()
+
+    /// Matches Finder's "Date Last Opened" arrangement: Today / Yesterday /
+    /// Previous 7 Days / Previous 30 Days, then a bucket per calendar month
+    /// for anything older. Only meaningful when the list is actually
+    /// ordered by date -- sorting by Name or Type scatters unrelated dates
+    /// next to each other, so grouping would just look broken.
+    private func dateBucketLabel(for date: Date, now: Date, calendar: Calendar) -> String {
+        if calendar.isDateInToday(date) { return "Today" }
+        if calendar.isDateInYesterday(date) { return "Yesterday" }
+        let startOfDate = calendar.startOfDay(for: date)
+        let startOfNow = calendar.startOfDay(for: now)
+        let daysAgo = calendar.dateComponents([.day], from: startOfDate, to: startOfNow).day ?? 0
+        if daysAgo <= 7 { return "Previous 7 Days" }
+        if daysAgo <= 30 { return "Previous 30 Days" }
+        return Self.monthYearFormatter.string(from: date)
+    }
+
+    private var groupedByDate: [DateGroup] {
+        guard sortOrder == .lastActivity else {
+            return [DateGroup(id: "all", label: "", records: filtered)]
+        }
+        let now = Date()
+        let calendar = Calendar.current
+        var order: [String] = []
+        var buckets: [String: [ProjectRecord]] = [:]
+        for record in filtered {
+            let label = dateBucketLabel(for: record.lastActivityDate, now: now, calendar: calendar)
+            if buckets[label] == nil {
+                buckets[label] = []
+                order.append(label)
+            }
+            buckets[label]?.append(record)
+        }
+        return order.map { DateGroup(id: $0, label: $0, records: buckets[$0] ?? []) }
+    }
+
+    @ViewBuilder
+    private func sectionHeader(_ label: String) -> some View {
+        if !label.isEmpty {
+            Text(label)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             topBar
@@ -54,16 +110,32 @@ struct ProjectBrowseView: View {
             if filtered.isEmpty {
                 emptyState
             } else if isListMode {
-                List(filtered) { project in
-                    ProjectCardView(project: project)
-                        .listRowSeparator(.hidden)
+                List {
+                    ForEach(groupedByDate) { group in
+                        Section {
+                            ForEach(group.records) { project in
+                                ProjectCardView(project: project)
+                                    .frame(maxWidth: 340, alignment: .leading)
+                                    .listRowSeparator(.hidden)
+                            }
+                        } header: {
+                            sectionHeader(group.label)
+                        }
+                    }
                 }
                 .listStyle(.plain)
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 14) {
-                        ForEach(filtered) { project in
-                            ProjectCardView(project: project)
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        ForEach(groupedByDate) { group in
+                            VStack(alignment: .leading, spacing: 10) {
+                                sectionHeader(group.label)
+                                LazyVGrid(columns: columns, spacing: 14) {
+                                    ForEach(group.records) { project in
+                                        ProjectCardView(project: project)
+                                    }
+                                }
+                            }
                         }
                     }
                     .padding(16)

@@ -28,10 +28,12 @@ struct EnvVaultView: View {
             } else {
                 List {
                     ForEach(groupedByProject, id: \.0.id) { project, envFiles in
-                        Section(project.displayName) {
+                        Section {
                             ForEach(envFiles) { record in
-                                row(for: record)
+                                row(for: record, project: project)
                             }
+                        } header: {
+                            sectionHeader(for: project)
                         }
                     }
                 }
@@ -59,18 +61,56 @@ struct EnvVaultView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Two different projects can easily share a display name (a generic
+    /// `package.json` "name" like "admin-panel" reused across unrelated
+    /// folders) -- shown once here, truncated in the middle so both the
+    /// distinguishing start and end of the path stay legible, instead of
+    /// repeating the full absolute path on every single row below it.
+    private func sectionHeader(for project: ProjectRecord) -> some View {
+        HStack(spacing: 6) {
+            Text(project.displayName)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.primary)
+            Text(project.path)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .textCase(nil)
+    }
+
+    /// Only worth showing when the `.env` isn't sitting directly at the
+    /// project root (a nested `server/.env` in a monorepo, say) -- the
+    /// section header above already gives the project's own path, so
+    /// echoing it again on every row for the common single-file case was
+    /// pure clutter.
+    private func relativePath(of record: EnvFileRecord, in project: ProjectRecord) -> String? {
+        let prefix = project.path.hasSuffix("/") ? project.path : project.path + "/"
+        guard record.path.hasPrefix(prefix) else { return nil }
+        let relative = String(record.path.dropFirst(prefix.count))
+        return relative == record.filename ? nil : relative
+    }
+
     @ViewBuilder
-    private func row(for record: EnvFileRecord) -> some View {
+    private func row(for record: EnvFileRecord, project: ProjectRecord) -> some View {
         HStack {
             Image(systemName: record.isTemplate ? "doc.text" : "lock.fill")
                 .foregroundStyle(record.isTemplate ? Color.secondary : Color.orange)
+                .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text(record.filename).font(.system(size: 12, weight: .medium))
-                Text(record.path).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                if let relative = relativePath(of: record, in: project) {
+                    Text(relative).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             Spacer()
             if record.isTemplate {
-                Text("template").font(.caption2).foregroundStyle(.secondary)
+                Text("template")
+                    .font(.system(size: 9, weight: .medium))
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(.quaternary, in: Capsule())
+                    .foregroundStyle(.secondary)
             }
             Button(record.isTemplate ? "View" : "Unlock") {
                 open(record)
@@ -78,7 +118,7 @@ struct EnvVaultView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 
     private func open(_ record: EnvFileRecord) {

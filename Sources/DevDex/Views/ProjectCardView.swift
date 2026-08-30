@@ -52,6 +52,13 @@ struct ProjectCardView: View {
                         .foregroundStyle(.secondary)
                         .help("Monorepo container")
                 }
+                if let branch = project.gitBranch {
+                    Label(branch, systemImage: "arrow.triangle.branch")
+                        .font(.system(size: 9, weight: .medium))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(.quaternary, in: Capsule())
+                        .foregroundStyle(.secondary)
+                }
             }
 
             if !project.isReachable {
@@ -97,6 +104,17 @@ struct ProjectCardView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator, lineWidth: 0.5))
         .opacity(project.isReachable ? 1 : 0.6)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            // The bookmark star, IDE-open, and Finder-reveal buttons above
+            // are still their own Buttons -- SwiftUI routes a tap to the
+            // most specific hit-testable control under it, so this whole-
+            // card gesture only fires when the tap lands on the card's
+            // otherwise-inert background/text areas.
+            if project.gitBranch != nil {
+                store.gitHistoryProjectPath = project.path
+            }
+        }
     }
 
     @ViewBuilder

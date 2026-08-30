@@ -31,13 +31,15 @@ enum ProjectScanner {
         isCancelled: @escaping () -> Bool = { false },
         onFound: @escaping (ProjectRecord) -> Void
     ) {
-        walk(directory: root.url, root: root, parentProjectPath: nil, depth: 0, reconciliation: reconciliation, isCancelled: isCancelled, onFound: onFound)
+        walk(directory: root.url, root: root, parentProjectPath: nil, parentIsMonorepoContainer: false, inheritedIgnoredNames: [], depth: 0, reconciliation: reconciliation, isCancelled: isCancelled, onFound: onFound)
     }
 
     private static func walk(
         directory: URL,
         root: ScanRoot,
         parentProjectPath: String?,
+        parentIsMonorepoContainer: Bool,
+        inheritedIgnoredNames: Set<String>,
         depth: Int,
         reconciliation: ReconciliationContext?,
         isCancelled: () -> Bool,
@@ -52,21 +54,6 @@ enum ProjectScanner {
         }
 
         let currentMTime = (try? directory.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
-        var thisProjectPath = parentProjectPath
-        var thisProjectType: ProjectType?
-
-        if let reconciliation,
-           let knownMTime = reconciliation.knownMTimes[directory.path],
-           knownMTime == currentMTime,
-           let cached = reconciliation.knownRecords[directory.path] {
-            // Nothing was added/removed/renamed directly inside this
-            // directory since last scan -- skip re-parsing every manifest,
-            // reuse the cached record verbatim, but still recurse below
-            // (a grandchild could have changed without bumping this mtime).
-            onFound(cached)
-            thisProjectPath = directory.path
-            thisProjectType = cached.primaryType
-        }
 
         var entryNames: [String] = []
         var childDirs: [URL] = []
@@ -79,13 +66,74 @@ enum ProjectScanner {
             }
         }
 
-        if thisProjectPath == parentProjectPath {
+        // A vendored toolchain/editor installation (Android SDK/NDK
+        // component, Unity Editor version, ...) -- never worth descending
+        // into, no matter what its bundled tools' own manifests look like.
+        if entryNames.contains(where: PruneRules.installationMarkerFiles.contains) { return }
+
+        // A directory nested inside an already-detected project only earns
+        // its own entry if it's a *real* boundary: its own `.git` (a
+        // genuine nested repo/submodule), or -- when the parent explicitly
+        // declared npm/yarn workspaces -- a node package living in that
+        // workspace. Otherwise a weak signal (see
+        // ProjectClassifier.isWeakSignal) found deep in a tree is just part
+        // of the project it was found inside, not a new one.
+        let hasOwnGit = entryNames.contains(PruneRules.gitDirName)
+        let isNested = parentProjectPath != nil
+
+        var ignoredNames = inheritedIgnoredNames
+        if entryNames.contains(".gitignore") {
+            ignoredNames.formUnion(GitignoreRules.directoryNames(at: directory.appendingPathComponent(".gitignore")))
+        }
+
+        var thisProjectPath = parentProjectPath
+        var thisProjectType: ProjectType?
+        var thisIsMonorepoContainer = parentIsMonorepoContainer
+
+        func shouldAbsorb(primaryType: ProjectType, markerFileUsed: String?, isMonorepoContainer: Bool) -> Bool {
+            guard isNested, !hasOwnGit else { return false }
+            let isWeak = ProjectClassifier.isWeakSignal(primaryType: primaryType, markerFileUsed: markerFileUsed, isMonorepoContainer: isMonorepoContainer)
+            // A workspace/monorepo root's declared members get to register
+            // individually only in ecosystems where a member is genuinely
+            // an independent, separately-openable unit: an npm/yarn
+            // package, a federated Flutter/Dart plugin package, a Rust
+            // crate, a Go module, a uv/Rye Python package -- all things a
+            // developer plausibly opens on their own. A Gradle or Maven
+            // module (app, common, providers/kugou, a Maven submodule) is
+            // never opened on its own -- only the aggregator root ever is
+            // -- so those two stay excluded regardless of what their
+            // parent declares.
+            let workspaceEligibleTypes: Set<ProjectType> = [.node, .flutter, .rust, .go, .python]
+            let allowedByParentWorkspace = parentIsMonorepoContainer && workspaceEligibleTypes.contains(primaryType)
+            return isWeak && !allowedByParentWorkspace
+        }
+
+        if let reconciliation,
+           let knownMTime = reconciliation.knownMTimes[directory.path],
+           knownMTime == currentMTime,
+           let cached = reconciliation.knownRecords[directory.path] {
+            // Nothing was added/removed/renamed directly inside this
+            // directory since last scan -- skip re-parsing every manifest,
+            // reuse the cached record verbatim, but still recurse below
+            // (a grandchild could have changed without bumping this mtime).
+            // Still re-checked against the absorption rule so a stale entry
+            // from before that rule existed gets dropped (ScanCoordinator
+            // prunes anything not re-emitted this scan) instead of being
+            // parroted back forever from cache.
+            if !shouldAbsorb(primaryType: cached.primaryType, markerFileUsed: cached.markerFileUsed, isMonorepoContainer: cached.isMonorepoContainer) {
+                onFound(cached)
+                thisProjectPath = directory.path
+                thisProjectType = cached.primaryType
+                thisIsMonorepoContainer = cached.isMonorepoContainer
+            }
+        } else {
             // No reconciliation shortcut applied above -- do the full,
             // first-scan-style classification work for this directory.
             let matches = MarkerParsers.detect(in: directory, entries: entryNames)
             let hasDockerCompose = MarkerParsers.hasDockerCompose(entries: entryNames)
 
-            if let classification = ProjectClassifier.classify(matches: matches, hasDockerCompose: hasDockerCompose) {
+            if let classification = ProjectClassifier.classify(matches: matches, hasDockerCompose: hasDockerCompose),
+               !shouldAbsorb(primaryType: classification.primaryType, markerFileUsed: classification.markerFileUsed, isMonorepoContainer: classification.isMonorepoContainer) {
                 let envFiles = EnvFileScanner.scan(projectDir: directory, projectID: directory.path, entries: entryNames)
                 let previousFirstSeen = reconciliation?.knownRecords[directory.path]?.firstSeenDate
 
@@ -100,8 +148,8 @@ enum ProjectScanner {
                     isMonorepoContainer: classification.isMonorepoContainer,
                     parentProjectPath: parentProjectPath,
                     lastActivityDate: currentMTime,
-                    gitBranch: entryNames.contains(PruneRules.gitDirName) ? GitConfigParser.currentBranch(projectDir: directory) : nil,
-                    gitRemoteURL: entryNames.contains(PruneRules.gitDirName) ? GitConfigParser.remoteURL(projectDir: directory) : nil,
+                    gitBranch: hasOwnGit ? GitConfigParser.currentBranch(projectDir: directory) : nil,
+                    gitRemoteURL: hasOwnGit ? GitConfigParser.remoteURL(projectDir: directory) : nil,
                     directoryMTimeAtLastScan: currentMTime,
                     firstSeenDate: previousFirstSeen ?? Date(),
                     envFiles: envFiles,
@@ -110,15 +158,17 @@ enum ProjectScanner {
                 onFound(record)
                 thisProjectPath = directory.path
                 thisProjectType = classification.primaryType
+                thisIsMonorepoContainer = classification.isMonorepoContainer
             }
         }
 
         for childDir in childDirs {
             let name = childDir.lastPathComponent
             if PruneRules.shouldPrune(directoryName: name) { continue }
+            if ignoredNames.contains(name) { continue }
             if opaquePackageExtensions.contains(childDir.pathExtension) { continue }
             if thisProjectType == .flutter, PruneRules.flutterPlatformScaffoldNames.contains(name) { continue }
-            walk(directory: childDir, root: root, parentProjectPath: thisProjectPath, depth: depth + 1, reconciliation: reconciliation, isCancelled: isCancelled, onFound: onFound)
+            walk(directory: childDir, root: root, parentProjectPath: thisProjectPath, parentIsMonorepoContainer: thisIsMonorepoContainer, inheritedIgnoredNames: ignoredNames, depth: depth + 1, reconciliation: reconciliation, isCancelled: isCancelled, onFound: onFound)
         }
     }
 }

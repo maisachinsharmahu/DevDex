@@ -33,6 +33,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.start()
         applyMenuBarPreference()
 
+        // Proactively surfaces the system's "DevDex wants to control
+        // Terminal" dialog once at launch, instead of it only appearing
+        // -- confusingly -- the first time the user clicks a CLI tool's
+        // icon. ideRegistry.refresh() re-checks the resulting decision
+        // (without re-prompting) each time it runs, so CLI tool icons
+        // only ever appear once this is actually granted.
+        AutomationPermission.requestTerminalPermission()
+        ideRegistry.refresh()
+
         NotificationCenter.default.addObserver(self, selector: #selector(preferencesChanged), name: UserDefaults.didChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(windowDidBecomeKey), name: NSWindow.didBecomeKeyNotification, object: nil)
     }
@@ -70,7 +79,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             win.title = "DevDex"
             win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             win.titlebarAppearsTransparent = true
-            win.setContentSize(NSSize(width: 1100, height: 720))
+            // ContentView's `.frame(minWidth:minHeight:)` sizes the SwiftUI
+            // content but does not, on its own, stop the user from
+            // dragging this manually-created NSWindow smaller -- that
+            // floor has to be set on the window itself too, kept in sync
+            // with the same values.
+            win.minSize = NSSize(width: 1160, height: 620)
+            win.setContentSize(NSSize(width: 1300, height: 760))
             win.center()
             win.isReleasedWhenClosed = false
             window = win

@@ -33,16 +33,40 @@ enum MarkerParsers {
 
         if entrySet.contains("pubspec.yaml") {
             let url = directoryURL.appendingPathComponent("pubspec.yaml")
-            let name = firstMatch(in: readHead(url), pattern: #"(?m)^name:\s*(.+)$"#)?.trimmingCharacters(in: .whitespaces)
+            let content = readHead(url)
+            let name = firstMatch(in: content, pattern: #"(?m)^name:\s*(.+)$"#)?.trimmingCharacters(in: .whitespaces)
             matches.append(Match(type: .flutter, parsedName: name, markerFile: "pubspec.yaml"))
+            // A federated-plugin/monorepo root declares its member packages
+            // either via Melos (melos.yaml alongside the root pubspec.yaml)
+            // or Dart's own native workspaces (`resolution: workspace` in
+            // pubspec.yaml, 3.6+) -- same role as npm's `workspaces` field.
+            if entrySet.contains("melos.yaml") || content.contains("resolution: workspace") {
+                matches.append(Match(type: .flutter, parsedName: name, markerFile: "pubspec.yaml (workspaces)"))
+            }
+        } else if entrySet.contains("melos.yaml") {
+            // Some Melos monorepos have no root pubspec.yaml at all -- the
+            // melos.yaml itself is the only anchor for the whole repo.
+            matches.append(Match(type: .flutter, parsedName: nil, markerFile: "melos.yaml"))
+            matches.append(Match(type: .flutter, parsedName: nil, markerFile: "melos.yaml (workspaces)"))
         }
 
         if entrySet.contains("Cargo.toml") {
             let url = directoryURL.appendingPathComponent("Cargo.toml")
-            let name = firstMatch(in: readHead(url), pattern: #"(?m)^name\s*=\s*"([^"]+)""#)
+            let content = readHead(url, maxBytes: 65536)
+            let name = firstMatch(in: content, pattern: #"(?m)^name\s*=\s*"([^"]+)""#)
             matches.append(Match(type: .rust, parsedName: name, markerFile: "Cargo.toml"))
+            if content.contains("[workspace]") {
+                matches.append(Match(type: .rust, parsedName: name, markerFile: "Cargo.toml (workspaces)"))
+            }
         }
 
+        if entrySet.contains("go.work") {
+            // go.work is the workspace root; a co-located go.mod (rare but
+            // legal) is redundant with it, same-type dedup in
+            // ProjectClassifier drops it from secondaryTypes automatically.
+            matches.append(Match(type: .go, parsedName: nil, markerFile: "go.work"))
+            matches.append(Match(type: .go, parsedName: nil, markerFile: "go.work (workspaces)"))
+        }
         if entrySet.contains("go.mod") {
             let url = directoryURL.appendingPathComponent("go.mod")
             let modulePath = firstMatch(in: readHead(url), pattern: #"(?m)^module\s+(\S+)"#)
@@ -59,9 +83,15 @@ enum MarkerParsers {
 
         if entrySet.contains("pyproject.toml") {
             let url = directoryURL.appendingPathComponent("pyproject.toml")
-            let head = readHead(url)
+            let head = readHead(url, maxBytes: 65536)
             let name = firstMatch(in: head, pattern: #"(?m)^name\s*=\s*"([^"]+)""#)
             matches.append(Match(type: .python, parsedName: name, markerFile: "pyproject.toml"))
+            // uv and Rye are the two Python tools with a native workspace
+            // concept (a root pyproject.toml listing member package paths),
+            // same role as npm's `workspaces` field.
+            if head.contains("[tool.uv.workspace]") || head.contains("[tool.rye.workspace]") {
+                matches.append(Match(type: .python, parsedName: name, markerFile: "pyproject.toml (workspaces)"))
+            }
         } else if entrySet.contains("setup.py") {
             let url = directoryURL.appendingPathComponent("setup.py")
             let name = firstMatch(in: readHead(url), pattern: #"name\s*=\s*["']([^"']+)["']"#)
@@ -79,6 +109,13 @@ enum MarkerParsers {
             let url = directoryURL.appendingPathComponent(file)
             let name = firstMatch(in: readHead(url), pattern: #"rootProject\.name\s*=\s*['"]([^'"]+)['"]"#)
             matches.append(Match(type: .javaGradle, parsedName: name, markerFile: file))
+            // settings.gradle is the module-list manifest for the whole
+            // multi-module build -- same role as package.json's
+            // `workspaces` field. Reuses ProjectClassifier's existing
+            // "(workspaces)" suffix check to flag this directory as a
+            // monorepo container, so its declared submodules (each with
+            // only their own bare build.gradle) are allowed to register.
+            matches.append(Match(type: .javaGradle, parsedName: name, markerFile: "\(file) (workspaces)"))
         } else if entrySet.contains("build.gradle") || entrySet.contains("build.gradle.kts") {
             let file = entrySet.contains("build.gradle") ? "build.gradle" : "build.gradle.kts"
             let url = directoryURL.appendingPathComponent(file)
@@ -90,6 +127,11 @@ enum MarkerParsers {
             let url = directoryURL.appendingPathComponent("pom.xml")
             let name = PomXMLParser.topLevelArtifactID(at: url)
             matches.append(Match(type: .javaMaven, parsedName: name, markerFile: "pom.xml"))
+            // A <modules> list is Maven's equivalent of npm's `workspaces`
+            // field -- the aggregator POM declaring its child modules.
+            if let content = try? String(contentsOf: url, encoding: .utf8), content.contains("<modules>") {
+                matches.append(Match(type: .javaMaven, parsedName: name, markerFile: "pom.xml (workspaces)"))
+            }
         }
 
         if let gemspec = entries.first(where: { $0.hasSuffix(".gemspec") }) {
@@ -106,7 +148,7 @@ enum MarkerParsers {
             matches.append(Match(type: .php, parsedName: name, markerFile: "composer.json"))
         }
 
-        if matches.isEmpty, entrySet.contains("index.html") {
+        if matches.isEmpty, entrySet.contains("index.html"), hasStaticSiteCompanionEvidence(entries: entries) {
             matches.append(Match(type: .staticSite, parsedName: nil, markerFile: "index.html"))
         }
 
@@ -116,6 +158,30 @@ enum MarkerParsers {
         }
 
         return matches
+    }
+
+    /// A lone `index.html` isn't enough on its own to call a directory a
+    /// site: a browser-saved webpage, or any general dumping folder that
+    /// happens to hold one stray HTML file among thousands of unrelated
+    /// entries, would otherwise false-positive (confirmed against a real
+    /// "Downloads" folder: 1500+ unrelated siblings, no site structure --
+    /// including several *other*, mutually-unrelated browser-saved HTML
+    /// pages, which is why a second HTML page doesn't count as evidence
+    /// either). Require an actual stylesheet/script file or a conventional
+    /// asset folder -- something a personal downloads dump essentially
+    /// never happens to contain loose at its top level, but a real site
+    /// root almost always ships alongside its index.html.
+    private static let staticSiteCompanionExtensions: Set<String> = ["css", "js", "mjs"]
+    private static let staticSiteCompanionFolders: Set<String> = ["css", "js", "assets", "static", "public", "images", "img", "dist", "styles", "scripts"]
+
+    private static func hasStaticSiteCompanionEvidence(entries: [String]) -> Bool {
+        for entry in entries {
+            let lower = entry.lowercased()
+            if staticSiteCompanionFolders.contains(lower) { return true }
+            let ext = (entry as NSString).pathExtension.lowercased()
+            if staticSiteCompanionExtensions.contains(ext) { return true }
+        }
+        return false
     }
 
     static func hasDockerCompose(entries: [String]) -> Bool {

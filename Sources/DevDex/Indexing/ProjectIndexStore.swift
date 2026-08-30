@@ -14,6 +14,9 @@ final class ProjectIndexStore: ObservableObject {
     @Published private(set) var roots: [ScanRoot] = []
     @Published private(set) var records: [String: ProjectRecord] = [:] // keyed by path
     @Published private(set) var bookmarkedPaths: Set<String> = []
+    /// Transient UI selection for the git commit-history side panel --
+    /// never persisted, unlike everything else in this store.
+    @Published var gitHistoryProjectPath: String?
 
     private let indexURL: URL
     private let bookmarksDefaultsKey = "DevDex.bookmarkedPaths"
