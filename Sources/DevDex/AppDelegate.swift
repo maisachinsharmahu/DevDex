@@ -27,6 +27,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "DevDex.showMenuBarItem": true,
         ])
 
+        if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let image = NSImage(contentsOf: iconURL) {
+            NSApp.applicationIconImage = image
+        }
+
         NSApp.mainMenu = MainMenuBuilder.build()
         registerForLaunchAtLoginIfNeeded()
         showMainWindow()

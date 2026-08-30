@@ -1,20 +1,21 @@
 import AppKit
 
 /// Checks (and optionally prompts for) permission to send Apple events to
-/// another app -- the "Automation" entry under System Settings > Privacy
+/// Terminal -- the "Automation" entry under System Settings > Privacy
 /// & Security that CLI-tool launching needs to open a Terminal tab and
-/// type a command into it. AEDeterminePermissionToAutomateTarget is the
-/// system's own proactive-priming API (the same pattern as
-/// AVCaptureDevice.requestAccess for camera/mic): calling it with
-/// askUserIfNeeded true shows the real system dialog once, the same
-/// dialog that would otherwise only appear -- confusingly -- the first
-/// time a user actually clicked a CLI tool's icon.
+/// type a command into it.
 enum AutomationPermission {
     /// Asks once at launch, showing the system permission dialog if the
-    /// user hasn't decided yet. Safe to call every launch -- a no-op once
-    /// the user has already answered (granted or denied).
+    /// user hasn't decided yet.
     static func requestTerminalPermission() {
         _ = checkTerminalPermission(askIfNeeded: true)
+        if !isTerminalPermissionGranted() {
+            DispatchQueue.global(qos: .userInitiated).async {
+                var error: NSDictionary?
+                let script = NSAppleScript(source: "tell application \"Terminal\" to get name")
+                script?.executeAndReturnError(&error)
+            }
+        }
     }
 
     /// Non-invasive check for whether Terminal automation is currently
@@ -36,9 +37,6 @@ enum AutomationPermission {
         guard createStatus == noErr else { return false }
         defer { AEDisposeDesc(&target) }
 
-        // Wildcard event class/ID -- this is the documented way to ask
-        // "can I automate this app at all", without needing to specify
-        // (or actually send) any particular event.
         let permission = AEDeterminePermissionToAutomateTarget(&target, typeWildCard, typeWildCard, askIfNeeded)
         return permission == noErr
     }
