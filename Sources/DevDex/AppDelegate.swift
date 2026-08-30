@@ -34,16 +34,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         NSApp.mainMenu = MainMenuBuilder.build()
         registerForLaunchAtLoginIfNeeded()
+        
+        // Reset transient UI states on launch
+        store.gitHistoryProjectPath = nil
+        
         showMainWindow()
         coordinator.start()
         applyMenuBarPreference()
 
-        // Proactively surfaces the system's "DevDex wants to control
-        // Terminal" dialog once at launch, instead of it only appearing
-        // -- confusingly -- the first time the user clicks a CLI tool's
-        // icon. ideRegistry.refresh() re-checks the resulting decision
-        // (without re-prompting) each time it runs, so CLI tool icons
-        // only ever appear once this is actually granted.
         AutomationPermission.requestTerminalPermission()
         ideRegistry.refresh()
 
@@ -51,10 +49,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(windowDidBecomeKey), name: NSWindow.didBecomeKeyNotification, object: nil)
     }
 
-    /// A regular app quits when its last window closes by default -- unless
-    /// the optional menu-bar quick-open item is enabled, in which case
-    /// DevDex keeps running as a lightweight background helper serving that
-    /// menu, same as the two sibling apps' always-on menu bar presence.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         !UserDefaults.standard.bool(forKey: "DevDex.showMenuBarItem")
     }
@@ -64,8 +58,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    /// Called every launch, no-op if already registered -- same pattern as
-    /// Bunchy's AppDelegate.
     private func registerForLaunchAtLoginIfNeeded() {
         guard UserDefaults.standard.bool(forKey: "DevDex.launchAtLogin") else { return }
         guard SMAppService.mainApp.status != .enabled else { return }
@@ -84,11 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             win.title = "DevDex"
             win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             win.titlebarAppearsTransparent = true
-            // ContentView's `.frame(minWidth:minHeight:)` sizes the SwiftUI
-            // content but does not, on its own, stop the user from
-            // dragging this manually-created NSWindow smaller -- that
-            // floor has to be set on the window itself too, kept in sync
-            // with the same values.
+            win.isRestorable = false
             win.minSize = NSSize(width: 1160, height: 620)
             win.setContentSize(NSSize(width: 1300, height: 760))
             win.center()
@@ -96,6 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window = win
         }
         window?.makeKeyAndOrderFront(nil)
+        
+        // Prevent auto-selecting / auto-focusing the search input on initial window open
+        window?.makeFirstResponder(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -106,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let panel = NSWindow(contentViewController: hosting)
         panel.styleMask = [.titled, .closable]
         panel.title = "Settings"
+        panel.isRestorable = false
         panel.center()
         panel.makeKeyAndOrderFront(nil)
     }

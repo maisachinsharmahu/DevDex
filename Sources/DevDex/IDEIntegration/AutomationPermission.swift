@@ -9,13 +9,6 @@ enum AutomationPermission {
     /// user hasn't decided yet.
     static func requestTerminalPermission() {
         _ = checkTerminalPermission(askIfNeeded: true)
-        if !isTerminalPermissionGranted() {
-            DispatchQueue.global(qos: .userInitiated).async {
-                var error: NSDictionary?
-                let script = NSAppleScript(source: "tell application \"Terminal\" to get name")
-                script?.executeAndReturnError(&error)
-            }
-        }
     }
 
     /// Non-invasive check for whether Terminal automation is currently
